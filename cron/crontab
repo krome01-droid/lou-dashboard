@@ -29,8 +29,9 @@
 # relayé le mercredi. L'inverse ferait tourner le relais sur un stock qui
 # s'épuise, ce qui est exactement ce qui a rendu ANGÈLE muette pendant deux mois.
 #
-# L'article part publié, sauf si le hub l'a retenu pour relecture ; dans ce cas
-# il est en brouillon et le hub prévient par Telegram.
+# L'article part publié. Depuis le 30/11/2026, même quand le hub le juge « à
+# relire » : la validation est automatique (`lib/seo/validation`), le verdict
+# est seulement rapporté. `LOU_VALIDATION_AUTO=0` rétablit le brouillon.
 
 # Mardi : le FOND. Le mot-clé vient de la Search Console — une requête sur
 # laquelle le site apparaît déjà, mais hors des premiers résultats.
@@ -79,6 +80,16 @@
 20 3 * * * /usr/local/bin/call-cron.sh guide-ville
 0 4 * * * /usr/local/bin/call-cron.sh guide-ville
 40 4 * * * /usr/local/bin/call-cron.sh guide-ville
+
+# Rattrapage des guides restés en brouillon — TOUS LES JOURS à 3h05, 40 par jour.
+#
+# Branché le 30/11/2026. Avant la validation automatique, un guide que le hub
+# jugeait « à relire » restait en brouillon — Amiens, Nancy, Le Havre, Nîmes,
+# Aix… plus d'une centaine, invisibles pour Google, et comptés comme villes
+# couvertes : la file s'est vidée début novembre et plus rien n'est sorti.
+# Aucun appel de modèle, quelques secondes. Le stock écoulé, le passage ne
+# trouve plus rien et sert de filet. `&dry_run=1` montre le lot sans publier.
+5 3 * * * /usr/local/bin/call-cron.sh "guide-ville?publier_brouillons=40"
 
 # Classement des articles — TOUS LES JOURS à 5h50.
 #

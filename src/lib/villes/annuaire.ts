@@ -16,8 +16,17 @@ import { query } from "@/lib/db/connection"
 // accent, sans tiret, en minuscules) ; le nom affiché est la graphie la plus
 // soignée du groupe (celle qui porte des accents ou des tirets).
 
-/** Sous ce nombre de fiches, un guide n'a pas assez de matière pour comparer. */
-export const MIN_AUTO_ECOLES = 12
+/**
+ * Sous ce nombre de fiches, un guide n'a pas assez de matière pour comparer.
+ *
+ * 12 jusqu'au 30/11/2026 : 219 villes de métropole, toutes traitées début
+ * novembre, après quoi la chaîne n'avait plus rien à rédiger. La stratégie
+ * étant d'être présent sur toutes les villes de France, le seuil descend à 5 —
+ * environ 680 villes. La file restant triée par nombre de fiches, les villes
+ * les plus fournies passent toujours en premier ; sous 12, le guide présente
+ * les écoles une par une au lieu de découper la ville en quartiers.
+ */
+export const MIN_AUTO_ECOLES = 5
 
 export interface VilleAnnuaire {
   /** Clé normalisée, sert d'identité : « lemans », « clermontferrand ». */

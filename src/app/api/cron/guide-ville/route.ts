@@ -27,6 +27,7 @@ import {
   type DossierVille,
   type FicheAutoEcole,
 } from "@/lib/villes/annuaire"
+import { statutDePublication } from "@/lib/seo/validation"
 
 // Les guides de ville : « Auto-école Le Mans (72) — Comparatif 32 établissements ».
 //
@@ -59,6 +60,15 @@ const CATEGORIE = "villes"
 const LONGUEUR = 1800
 /** Établissements dans le tableau : au-delà, il faut le comparateur, qui trie. */
 const TABLEAU_MAX = 15
+/**
+ * Sous ce nombre d'établissements, le guide ne découpe pas la ville en
+ * quartiers : il présente les écoles une par une. Les villes de 5 à 11 fiches
+ * sont entrées dans la file le 30/11/2026, quand celle des 12 et plus s'est
+ * vidée — un « H3 par secteur » sur cinq adresses inventerait des secteurs.
+ */
+const SEUIL_QUARTIERS = 12
+/** Brouillons publiés par appel de `?publier_brouillons=` sans nombre. */
+const RATTRAPAGE_DEFAUT = 25
 
 /**
  * La scène de couverture des guides de ville, imposée et non tirée.
@@ -159,7 +169,9 @@ function consigne(d: DossierVille): string {
     "",
     "STRUCTURE ATTENDUE DU CORPS (H2, dans cet ordre ; des H3 dedans quand c'est utile) :",
     `1. Pourquoi comparer les auto-écoles à ${v.nom} avant de s'inscrire — avec les chiffres de la ville.`,
-    `2. Les quartiers de ${v.nom} et leurs auto-écoles — un H3 par secteur, d'après les adresses ci-dessus ; nomme des établissements réels.`,
+    d.nb >= SEUIL_QUARTIERS
+      ? `2. Les quartiers de ${v.nom} et leurs auto-écoles — un H3 par secteur, d'après les adresses ci-dessus ; nomme des établissements réels.`
+      : `2. Les auto-écoles de ${v.nom} une par une — un H3 par établissement recensé (${d.nb}), d'après les données ci-dessus : adresse, note, formations. N'invente pas de quartiers : la ville est trop petite pour un découpage par secteur.`,
     `3. Les formules de formation disponibles à ${v.nom} — permis B, conduite accompagnée (AAC), boîte automatique, formule accélérée, moto : d'après la répartition ci-dessus.`,
     `4. Combien coûte le permis de conduire à ${v.nom} — l'annuaire n'a PAS de tarifs locaux fiables : donne les fourchettes nationales en le disant explicitement, et renvoie au comparateur pour les tarifs affichés par chaque école.`,
     `5. Comment choisir la meilleure auto-école à ${v.nom} — agrément, taux de réussite officiel, avis récents, accueil, qualification des moniteurs.`,
@@ -350,6 +362,81 @@ function candidatsMaillage(posts: WPPost[]): CandidatLien[] {
     }))
 }
 
+/** Un slug de guide sans le suffixe que `slugLibre()` a pu lui ajouter. */
+function racineGuide(slug: string): string {
+  return slug.replace(/-(2026|comparatif|guide|\d{10,})$/, "")
+}
+
+/** Les mots de la ville dans un slug de guide : « auto-ecoles-le-mans-2026 » → [le, mans]. */
+function motsVilleDuSlug(slug: string): string[] {
+  return racineGuide(slug).replace(/^(les-)?auto-ecoles-(de-|d-)?/, "").split("-").filter(Boolean)
+}
+
+function estGuide(p: WPPost, categorieId: number | null): boolean {
+  return (categorieId !== null && !!p.categories?.includes(categorieId)) || /^(les-)?auto-ecoles-/.test(p.slug)
+}
+
+/**
+ * Les guides restés en BROUILLON, et qui n'ont pas déjà un jumeau publié.
+ *
+ * Avant la validation automatique (30/11/2026), le verdict « relire » du hub
+ * laissait le guide en brouillon, en attente d'une relecture jamais faite :
+ * Amiens, Nancy, Le Havre, Nîmes… Un brouillon compte pourtant comme ville
+ * couverte, donc la chaîne n'y revient jamais d'elle-même.
+ *
+ * Un brouillon dont la ville a déjà un guide PUBLIÉ est un doublon : on ne le
+ * publie pas, deux guides de la même ville se cannibaliseraient. La ville se
+ * reconnaît mot à mot, comme dans `estCouverte` — le guide publié de Nantes
+ * s'appelle `auto-ecoles-nantes-guide-complet-2026`, pas `auto-ecoles-nantes`.
+ */
+function brouillonsEnAttente(posts: WPPost[], categorieId: number | null): WPPost[] {
+  const publies = villesCouvertes(posts.filter((p) => p.status === "publish"), categorieId)
+  const vus: string[][] = []
+  return posts
+    .filter((p) => p.status === "draft" && estGuide(p, categorieId))
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .filter((p) => {
+      const mots = motsVilleDuSlug(p.slug)
+      if (mots.length === 0) return false
+      if (publies.some((e) => contientSequence(e, mots))) return false
+      if (vus.some((v) => v.join("-") === mots.join("-"))) return false
+      vus.push(mots)
+      return true
+    })
+}
+
+async function publierBrouillons(brouillons: WPPost[], nombre: number, categorieId: number | null, dryRun: boolean) {
+  const lot = brouillons.slice(0, nombre)
+  if (dryRun) {
+    return {
+      status: "ok", dry_run: true, en_attente: brouillons.length,
+      a_publier: lot.map((p) => ({ wp_id: p.id, slug: p.slug, titre: texteNu(p.title.rendered), cree_le: p.date })),
+    }
+  }
+  const publies: { wp_id: number; slug: string; url: string }[] = []
+  const erreurs: { wp_id: number; slug: string; error: string }[] = []
+  for (const p of lot) {
+    try {
+      // La catégorie est reposée : un guide hors de « villes » n'est atteignable
+      // par aucun chemin de navigation du site.
+      const categories = categorieId !== null && !p.categories?.includes(categorieId)
+        ? [...(p.categories ?? []).filter((c) => c !== 1), categorieId]
+        : undefined
+      const maj = await updatePost(p.id, { status: "publish", ...(categories ? { categories } : {}) })
+      publies.push({ wp_id: p.id, slug: maj.slug, url: maj.link })
+    } catch (e) {
+      erreurs.push({ wp_id: p.id, slug: p.slug, error: e instanceof Error ? e.message.slice(0, 200) : String(e) })
+    }
+  }
+  return {
+    status: erreurs.length && !publies.length ? "error" : "ok",
+    publies: publies.length,
+    restants: brouillons.length - publies.length,
+    detail: publies,
+    erreurs,
+  }
+}
+
 function slugLibre(voulu: string, pris: Set<string>): string {
   if (!pris.has(voulu)) return voulu
   for (const suffixe of ["-2026", "-comparatif", "-guide"]) {
@@ -380,6 +467,9 @@ export async function GET(req: Request) {
   // comptoir d'agence ; les reprendre entièrement coûterait six minutes de
   // modèle et changerait un texte que personne n'a demandé de changer.
   const seulementVisuel = params.get("visuel") === "1"
+  // `?publier_brouillons=25` : publie les guides restés en brouillon (les plus
+  // anciens d'abord), sans rien rédiger ni appeler aucun modèle.
+  const rattrapage = params.get("publier_brouillons")
 
   try {
     // La liste WordPress est ce qui dit quelles villes ont DÉJÀ leur guide.
@@ -404,37 +494,64 @@ export async function GET(req: Request) {
     ])
     const empreintes = villesCouvertes(posts, categorieId)
     const file = villes.filter((v) => (outreMer || !v.outreMer) && !estCouverte(v, empreintes))
+    const brouillons = brouillonsEnAttente(posts, categorieId)
+
+    if (rattrapage !== null) {
+      const n = Number.parseInt(rattrapage, 10)
+      return Response.json(await publierBrouillons(brouillons, Number.isFinite(n) && n > 0 ? n : RATTRAPAGE_DEFAUT, categorieId, dryRun))
+    }
 
     if (seulementListe) {
       return Response.json({
         status: "ok",
         villes_eligibles: villes.length,
         couvertes: villes.filter((v) => estCouverte(v, empreintes)).map((v) => `${v.nom} (${v.dept})`),
+        // Couvertes au sens de la file, mais invisibles sur le site.
+        brouillons: brouillons.map((p) => p.slug),
         file: file.map((v) => `${v.nom} (${v.dept}) : ${v.nb}`),
       })
     }
 
     let ville: VilleAnnuaire | undefined
+    let dossier: DossierVille | undefined
+    const tropMinces: string[] = []
     if (villeImposee) {
       const cle = normaliser(villeImposee)
       ville = villes.find((v) => normaliser(v.nom) === cle || v.slug === villeImposee || v.cle.startsWith(`${cle}|`))
       if (!ville) {
         return Response.json({ status: "error", error: `Ville inconnue de l'annuaire ou sous ${MIN_AUTO_ECOLES} fiches : « ${villeImposee} ».` }, { status: 404 })
       }
-    } else {
-      ville = file[0]
-      if (!ville) {
-        return Response.json({ status: "ok", publie: false, motif: "file_vide", message: "Toutes les villes éligibles ont leur guide." })
+      dossier = await dossierVille(ville)
+      if (dossier.nb < MIN_AUTO_ECOLES) {
+        return Response.json({ status: "error", error: `${ville.nom} : ${dossier.nb} fiches, sous le minimum de ${MIN_AUTO_ECOLES}.` }, { status: 409 })
       }
-    }
-
-    const dossier = await dossierVille(ville)
-    if (dossier.nb < MIN_AUTO_ECOLES) {
-      return Response.json({ status: "error", error: `${ville.nom} : ${dossier.nb} fiches, sous le minimum de ${MIN_AUTO_ECOLES}.` }, { status: 409 })
+    } else {
+      // Le compte de `listerVilles` est brut ; le dossier filtre le département
+      // et les doublons Google. Une ville peut donc tomber sous le minimum au
+      // moment du dossier — et, en tête de file, elle bloquait toutes les nuits
+      // suivantes sur la même erreur. On passe à la suivante.
+      for (const candidate of file.slice(0, 10)) {
+        const d = await dossierVille(candidate)
+        if (d.nb >= MIN_AUTO_ECOLES) { ville = candidate; dossier = d; break }
+        tropMinces.push(`${candidate.nom} (${candidate.dept}) : ${d.nb}`)
+      }
+      if (!ville || !dossier) {
+        // Ne plus se taire : une file vide arrête la stratégie des villes, et
+        // pendant tout novembre 2026 personne ne l'a su.
+        console.error(`[cron/guide-ville] file vide — ${brouillons.length} guide(s) en brouillon`)
+        return Response.json({
+          status: "ok", publie: false, motif: "file_vide",
+          message: file.length
+            ? `Les ${tropMinces.length} premières villes de la file sont sous ${MIN_AUTO_ECOLES} fiches une fois dédoublonnées.`
+            : `Toutes les villes de ${MIN_AUTO_ECOLES} fiches ou plus ont leur guide.`,
+          brouillons_en_attente: brouillons.length,
+          trop_minces: tropMinces,
+        })
+      }
     }
     const brief = consigne(dossier)
     if (seulementBrief) {
-      return Response.json({ status: "ok", ville: ville.nom, dept: ville.dept, deja_couverte: estCouverte(ville, empreintes), restantes: file.length, brief })
+      return Response.json({ status: "ok", ville: ville.nom, dept: ville.dept, deja_couverte: estCouverte(ville, empreintes), restantes: file.length, trop_minces: tropMinces, brief })
     }
 
     // Le hub n'est requis qu'à partir d'ici : la file et le dossier se lisent
@@ -463,7 +580,8 @@ export async function GET(req: Request) {
     }
     const article = rendu.article
     const verdict = rendu.publication
-    const statut: "publish" | "draft" = verdict.statut_conseille === "publier" ? "publish" : "draft"
+    // Validation automatique (30/11/2026) : voir `lib/seo/validation`.
+    const statut = statutDePublication(verdict)
 
     // Maillage du corps par le hub : vers les autres guides de ville d'abord
     // (le type le dit au modèle), et vers les articles de fond du magazine.
@@ -545,6 +663,7 @@ export async function GET(req: Request) {
     return Response.json({
       status: "ok",
       publie: statut === "publish",
+      validation: verdict.statut_conseille === "publier" ? "hub" : statut === "publish" ? "automatique" : "relecture",
       ville: ville.nom, dept: ville.dept,
       etablissements: dossier.nb,
       restantes: Math.max(file.length - 1, 0),

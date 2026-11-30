@@ -16,6 +16,7 @@ import {
   type ArticleRedige,
   type CandidatLien,
 } from "@/lib/crome/client"
+import { statutDePublication } from "@/lib/seo/validation"
 import { classerArticle } from "@/lib/wordpress/rubriques"
 import { getTopKeywords } from "@/lib/google/search-console"
 import { couvertPar, type ArticleConnu } from "@/lib/seo/couverture"
@@ -462,8 +463,9 @@ export async function GET(req: Request) {
       ecartes: maillage.ecartes?.length ?? 0,
       motif: maillage.motif ?? maillage.error ?? null,
     }
-    const statut: "publish" | "draft" =
-      verdict.statut_conseille === "publier" ? "publish" : "draft"
+    // Validation automatique (30/11/2026) : le verdict « relire » du hub ne
+    // retient plus l'article en brouillon — voir `lib/seo/validation`.
+    const statut = statutDePublication(verdict)
 
     // Le visuel. Non bloquant : un article sans vignette reste un article, et la
     // rédaction a déjà coûté plusieurs minutes de modèle.
@@ -591,6 +593,8 @@ export async function GET(req: Request) {
     return Response.json({
       status: "ok",
       publie: statut === "publish",
+      // « automatique » : le hub disait « relire », l'article est parti quand même.
+      validation: verdict.statut_conseille === "publier" ? "hub" : statut === "publish" ? "automatique" : "relecture",
       wp_id: depose.id,
       url: depose.link,
       titre: article.titre,

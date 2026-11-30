@@ -4,9 +4,10 @@
 # ── Cadence du 30/11/2026 ────────────────────────────────────────────────────
 # Armel : « augmente la cadence de publication, je veux devenir le média numéro
 # 1 du permis de conduire ». Avant : ~5 articles par jour (3 guides de ville,
-# 1 actualité, 1 article de fond le mardi). Désormais ~16 par jour :
+# 1 actualité, 1 article de fond le mardi). Désormais ~28 par jour :
 #
 #   - 12 guides de ville, la nuit, de 21h20 à 4h40 ;
+#   - 12 pages « Prix du permis à [ville] », intercalées, de 20h50 à 4h20 ;
 #   -  2 articles de fond (Search Console), à 6h20 et 14h ;
 #   -  2 actualités (veille), à 8h30 et 17h ;
 #
@@ -129,3 +130,30 @@
 20 3 * * * /usr/local/bin/call-cron.sh guide-ville
 0 4 * * * /usr/local/bin/call-cron.sh guide-ville
 40 4 * * * /usr/local/bin/call-cron.sh guide-ville
+
+# Pages « Prix du permis à [ville] » — DOUZE par nuit, intercalées entre les
+# guides : 20h50, puis toutes les 40 minutes de 21h40 à 4h20.
+#
+# Branché le 30/11/2026. Armel : « Prix du permis à [ville] — trouve des sources
+# et fais les pages en parallèle ». Une page par ville, les plus grandes
+# d'abord, outre-mer compris. Les prix LOCAUX viennent des grilles relevées
+# par l'annuaire sur les sites des écoles (~1 000 grilles lisibles) ; à défaut
+# de trois grilles dans la ville, le département ; à défaut, le national. Le
+# cadre (examen du code à 30 €, affichage obligatoire, études nationales) est
+# sourcé dans `lib/villes/sources-prix`.
+#
+# « En parallèle » des guides, mais jamais EN MÊME TEMPS : chaque page tombe
+# vingt minutes après un guide, qui a fini en six à neuf minutes. `?liste=1`
+# montre la file, `?brief=1` le dossier, `?dry_run=1` la page sans la déposer.
+50 20 * * * /usr/local/bin/call-cron.sh prix-permis
+40 21 * * * /usr/local/bin/call-cron.sh prix-permis
+20 22 * * * /usr/local/bin/call-cron.sh prix-permis
+0 23 * * * /usr/local/bin/call-cron.sh prix-permis
+40 23 * * * /usr/local/bin/call-cron.sh prix-permis
+20 0 * * * /usr/local/bin/call-cron.sh prix-permis
+0 1 * * * /usr/local/bin/call-cron.sh prix-permis
+40 1 * * * /usr/local/bin/call-cron.sh prix-permis
+20 2 * * * /usr/local/bin/call-cron.sh prix-permis
+0 3 * * * /usr/local/bin/call-cron.sh prix-permis
+40 3 * * * /usr/local/bin/call-cron.sh prix-permis
+20 4 * * * /usr/local/bin/call-cron.sh prix-permis

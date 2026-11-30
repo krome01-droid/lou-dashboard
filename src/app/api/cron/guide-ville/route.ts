@@ -9,10 +9,7 @@ import {
 } from "@/lib/wordpress/client"
 import {
   requestArticle,
-  requestImage,
-  attendreImage,
   fetchCatalogue,
-  formatArticle,
   maillerArticle,
   isCromeConfigured,
   type ArticleRedige,
@@ -29,6 +26,8 @@ import {
   type FicheAutoEcole,
 } from "@/lib/villes/annuaire"
 import { statutDePublication } from "@/lib/seo/validation"
+import { echapper, texteNu, contientSequence, de, nombreFr, extrait } from "@/lib/villes/texte"
+import { couvertureDeVille, decorPourVille } from "@/lib/villes/couverture"
 
 // Les guides de ville : « Auto-école Le Mans (72) — Comparatif 32 établissements ».
 //
@@ -85,32 +84,6 @@ const SEUIL_QUARTIERS = 12
 const RATTRAPAGE_DEFAUT = 25
 
 /**
- * La scène de couverture des guides de ville, imposée et non tirée.
- *
- * Mesuré le 29/09/2026 dans les générations du studio : les guides de Toulon,
- * Caen et Mulhouse ont tous tiré `welcome` + décor `interieur`, trois nuits de
- * suite — le comptoir d'accueil d'une agence. C'est cohérent pour le rédacteur
- * (l'article parle d'auto-écoles) et faux pour le lecteur : un comparatif des
- * auto-écoles d'une VILLE se reconnaît à la ville. Le modèle est l'article de
- * Reims : une voiture d'auto-école dans une rue, la cathédrale derrière.
- */
-const SCENE_COUVERTURE = "driving"
-
-function echapper(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
-}
-
-function texteNu(html: string): string {
-  return html
-    .replace(/<[^>]+>/g, "")
-    .replace(/&#0?39;|&rsquo;|&#8217;/g, "'")
-    .replace(/&#8212;|&mdash;/g, "—")
-    .replace(/&amp;/g, "&")
-    .replace(/&nbsp;/g, " ")
-    .trim()
-}
-
-/**
  * Les villes qui ont déjà leur guide. Un guide se reconnaît à sa catégorie
  * « villes » ou à son slug au PLURIEL (`auto-ecoles-…`, `les-auto-ecoles-de-…`),
  * les deux registres coexistant depuis mai. Le singulier n'en est pas un :
@@ -135,18 +108,6 @@ function villesCouvertes(posts: WPPost[], categorieId: number | null): string[][
   return empreintes
 }
 
-function contientSequence(mots: string[], sequence: string[]): boolean {
-  if (sequence.length === 0 || sequence.length > mots.length) return false
-  for (let i = 0; i + sequence.length <= mots.length; i++) {
-    let ok = true
-    for (let j = 0; j < sequence.length; j++) {
-      if (mots[i + j] !== sequence[j]) { ok = false; break }
-    }
-    if (ok) return true
-  }
-  return false
-}
-
 function estCouverte(v: VilleAnnuaire, empreintes: string[][]): boolean {
   const sequence = slugifier(v.nom).split("-").filter(Boolean)
   return empreintes.some((mots) => contientSequence(mots, sequence))
@@ -154,28 +115,6 @@ function estCouverte(v: VilleAnnuaire, empreintes: string[][]): boolean {
 
 function formatNote(f: FicheAutoEcole): string {
   return f.note !== null ? `${String(f.note).replace(".", ",")}/5 (${f.nbAvis} avis)` : "—"
-}
-
-/** « de Amiens » → « d'Amiens », « de Le Mans » → « du Mans », « de Les Sables » → « des Sables ». */
-function de(nom: string): string {
-  if (/^Le\s/.test(nom)) return `du ${nom.slice(3)}`
-  if (/^Les\s/.test(nom)) return `des ${nom.slice(4)}`
-  if (/^[AEIOUYHÀÂÉÈÊÎÔŒaeiouyh]/.test(nom)) return `d'${nom}`
-  return `de ${nom}`
-}
-
-/** 61.5 → « 61,5 ». */
-function nombreFr(n: number): string {
-  return String(n).replace(".", ",")
-}
-
-/** Un texte coupé à la dernière phrase entière avant `max` caractères. */
-function extrait(texte: string, max: number): string {
-  const t = texte.replace(/\s+/g, " ").trim()
-  if (t.length <= max) return t
-  const coupe = t.slice(0, max)
-  const fin = Math.max(coupe.lastIndexOf(". "), coupe.lastIndexOf("! "), coupe.lastIndexOf("? "))
-  return fin > max * 0.5 ? coupe.slice(0, fin + 1) : `${coupe.replace(/\s+\S*$/, "")}…`
 }
 
 /** « Permis B – boîte manuelle » → « Permis B (manuelle) » : le tableau doit rester lisible. */
@@ -252,64 +191,6 @@ function consigne(d: DossierVille): string {
     "- Réponse directe : le nombre d'établissements recensés, la note moyenne et ce que le lecteur trouvera.",
   ]
   return lignes.filter((l) => l !== null).join("\n")
-}
-
-/**
- * Le décor du catalogue le plus proche de la ville. Le studio n'en connaît que
- * des génériques (`paris`, `province`, `banlieue`, `rocade`, `campagne`) : on
- * prend le moins faux, et c'est la consigne ci-dessous qui nomme la vraie ville.
- * Sans ce choix, le tirage au sort pouvait envoyer un comparatif urbain sur une
- * route de campagne.
- */
-function decorPourVille(nom: string): string {
-  return normaliser(nom) === "paris" ? "paris" : "province"
-}
-
-/**
- * La consigne de couverture, placée en tête du prompt du studio.
- *
- * Écrite en anglais parce que le reste du prompt l'est : une consigne
- * prioritaire dans une autre langue que les blocs qu'elle doit contredire perd
- * une partie de son poids. Elle dit trois choses, dans cet ordre : la ville est
- * réelle et doit être reconnaissable, cette instruction prime sur le décor
- * générique qui suit, et la voiture d'auto-école reste le sujet.
- *
- * La dernière ligne n'est pas un doublon des règles de marque : nommer une
- * ville pousse les modèles à l'ÉCRIRE dans l'image — panneau d'entrée
- * d'agglomération, enseigne, plaque de rue. Le rappel est là pour ça.
- */
-function consigneVisuelle(v: VilleAnnuaire): string {
-  return [
-    `Real location: the French city of ${v.nom} (department ${v.dept}).`,
-    `The background MUST make ${v.nom} recognisable at a glance:`,
-    "its best-known landmark, monument or distinctive local architecture,",
-    "seen from a real street of that city.",
-    "This location instruction overrides the generic town description given below.",
-    "Foreground subject unchanged: a dual-control learner car in the street.",
-    `NO readable text of any kind — in particular never write "${v.nom}"`,
-    "or any place name on a sign, a plate or a shopfront.",
-  ].join(" ")
-}
-
-/**
- * Demande au studio la couverture d'un guide de ville.
- *
- * Un seul endroit pour les trois réglages imposés : la chaîne complète et le
- * rattrapage (`?visuel=1`) doivent produire la MÊME image, sinon les guides
- * d'hier et ceux de demain ne se ressemblent plus.
- */
-async function couvertureDeVille(v: VilleAnnuaire, formats: string[]) {
-  let media = await requestImage({
-    scene: SCENE_COUVERTURE,
-    place: decorPourVille(v.nom),
-    note: consigneVisuelle(v),
-    format: formatArticle(formats),
-    destination: "couverture_article",
-  })
-  if (!media.image_url && media.generation_id && media.status !== "error") {
-    media = await attendreImage(media.generation_id)
-  }
-  return media
 }
 
 /**

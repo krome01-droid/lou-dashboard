@@ -153,7 +153,7 @@ const DEPARTEMENTS: Record<string, string> = {
   mayotte: "976", nordpasdecalais: "59",
 }
 
-function codeDept(departement: string, codePostal: string): string | null {
+export function codeDept(departement: string, codePostal: string): string | null {
   const brut = (departement ?? "").trim()
   if (/^(2A|2B|\d{2,3})$/i.test(brut)) return brut.toUpperCase()
   const n = normaliser(brut)

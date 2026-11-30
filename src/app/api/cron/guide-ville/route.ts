@@ -2,6 +2,7 @@ import {
   listAllPosts,
   createPost,
   updatePost,
+  getPostRaw,
   uploadMedia,
   findOrCreateCategory,
   type WPPost,
@@ -57,9 +58,22 @@ import { statutDePublication } from "@/lib/seo/validation"
 // guides prennent `auto-ecoles-{ville}`, la forme de l'article témoin.
 
 const CATEGORIE = "villes"
-const LONGUEUR = 1800
-/** Établissements dans le tableau : au-delà, il faut le comparateur, qui trie. */
-const TABLEAU_MAX = 15
+/**
+ * Longueur demandée au rédacteur : 1 800 mots, plus 40 par établissement, sans
+ * dépasser 3 500. Une ville de 30 écoles se raconte plus longuement qu'une
+ * ville de 5 — c'est le corps qui nomme chacune dans son quartier.
+ */
+function longueurPour(nb: number): number {
+  return Math.min(1800 + 40 * nb, 3500)
+}
+/**
+ * Établissements donnés au rédacteur dans le dossier. TOUS jusqu'à ce nombre ;
+ * au-delà (Paris, Marseille, Lyon), le prompt deviendrait illisible — le
+ * tableau et les fiches, eux, sont bâtis par le code et les listent toutes.
+ */
+const DOSSIER_MAX = 80
+/** Au-delà, le corps n'a pas à nommer chaque école : les fiches le font. */
+const NOMMER_TOUTES_MAX = 40
 /**
  * Sous ce nombre d'établissements, le guide ne découpe pas la ville en
  * quartiers : il présente les écoles une par une. Les villes de 5 à 11 fiches
@@ -142,12 +156,47 @@ function formatNote(f: FicheAutoEcole): string {
   return f.note !== null ? `${String(f.note).replace(".", ",")}/5 (${f.nbAvis} avis)` : "—"
 }
 
+/** « de Amiens » → « d'Amiens », « de Le Mans » → « du Mans », « de Les Sables » → « des Sables ». */
+function de(nom: string): string {
+  if (/^Le\s/.test(nom)) return `du ${nom.slice(3)}`
+  if (/^Les\s/.test(nom)) return `des ${nom.slice(4)}`
+  if (/^[AEIOUYHÀÂÉÈÊÎÔŒaeiouyh]/.test(nom)) return `d'${nom}`
+  return `de ${nom}`
+}
+
+/** 61.5 → « 61,5 ». */
+function nombreFr(n: number): string {
+  return String(n).replace(".", ",")
+}
+
+/** Un texte coupé à la dernière phrase entière avant `max` caractères. */
+function extrait(texte: string, max: number): string {
+  const t = texte.replace(/\s+/g, " ").trim()
+  if (t.length <= max) return t
+  const coupe = t.slice(0, max)
+  const fin = Math.max(coupe.lastIndexOf(". "), coupe.lastIndexOf("! "), coupe.lastIndexOf("? "))
+  return fin > max * 0.5 ? coupe.slice(0, fin + 1) : `${coupe.replace(/\s+\S*$/, "")}…`
+}
+
+/** « Permis B – boîte manuelle » → « Permis B (manuelle) » : le tableau doit rester lisible. */
+function libelleCourt(f: string): string {
+  return f.replace(/\s*[–-]\s*boîte\s+/i, " (").replace(/^(.*\((manuelle|automatique))$/i, "$1)")
+}
+
+function financements(f: FicheAutoEcole): string[] {
+  return [
+    f.permisUnEuro ? "permis à 1 €/jour" : null,
+    f.cpf ? (f.qualiopi ? "CPF (Qualiopi)" : "CPF") : null,
+    f.aideApprentis ? "aide aux apprentis" : null,
+  ].filter((x): x is string => x !== null)
+}
+
 /** Le dossier, tel que le rédacteur le lit. Tout chiffre cité vient d'ici. */
 function consigne(d: DossierVille): string {
   const v = d.ville
   const top = [...d.fiches]
     .sort((a, b) => b.nbAvis - a.nbAvis || (b.note ?? 0) - (a.note ?? 0))
-    .slice(0, 25)
+    .slice(0, DOSSIER_MAX)
   const lignes = [
     `GUIDE DE VILLE — ${v.nom} (${v.dept}). Ce guide est un COMPARATIF LOCAL ancré dans l'annuaire d'Auto-École Magazine. Les chiffres ci-dessous sont recensés par le magazine : ce sont des FAITS ÉTABLIS, cite-les comme tels (« selon l'annuaire d'Auto-École Magazine », « recensées par le magazine ») et NE LES METS PAS dans « verifications ».`,
     "",
@@ -160,18 +209,34 @@ function consigne(d: DossierVille): string {
       ? `- Taux de réussite au permis B (chiffres officiels, établissements ayant présenté au moins 20 candidats) : médiane ${d.tauxReussiteMedian} % sur ${d.nbAvecTaux} établissements. Les meilleurs : ${d.meilleursTaux.map((f) => `${f.nom} (${f.tauxReussiteB} %, ${f.presentationsB} présentations)`).join(" ; ")}.`
       : "- Taux de réussite au permis B : pas assez de données locales pour une médiane — ne cite aucun taux local.",
     `- ${d.nbLabelQualite} établissements portent le label qualité des écoles de conduite.`,
-    `- ${d.nbPermisUnEuro} établissements sont partenaires du permis à 1 € par jour.`,
+    `- ${d.nbPermisUnEuro} établissements sont partenaires du permis à 1 € par jour ; ${d.nbCpf} acceptent un financement CPF (organisme de formation enregistré ou certifié Qualiopi).`,
+    d.nbOuvertsSamedi ? `- ${d.nbOuvertsSamedi} établissements ouvrent le samedi (horaires Google).` : null,
     `- Formations proposées (nombre d'établissements) : ${d.formations.slice(0, 10).map((f) => `${f.libelle} (${f.nb})`).join(", ")}.`,
     `- La liste complète et filtrable est sur le comparateur : ${d.urlAnnuaire}`,
     "",
-    "LES ÉTABLISSEMENTS LES PLUS CONSULTÉS (nom — adresse — note Google — formations) — sers-t'en pour parler des QUARTIERS : regroupe-les par secteur d'après leurs adresses, et cite des noms réels quand tu illustres un quartier.",
-    ...top.map((f) => `- ${f.nom} — ${f.adresse || "adresse non renseignée"} — ${formatNote(f)}${f.tauxReussiteB !== null && f.presentationsB >= 20 ? ` — réussite B ${f.tauxReussiteB} %` : ""}${f.formations.length ? ` — ${f.formations.slice(0, 4).join(", ")}` : ""}${f.labelQualite ? " — label qualité" : ""}${f.permisUnEuro ? " — permis à 1 €/jour" : ""}`),
+    top.length === d.nb
+      ? `LES ${d.nb} ÉTABLISSEMENTS DE LA VILLE, TOUS (nom — adresse — note Google — réussite B — formations — financements — avis des élèves).`
+      : `LES ${top.length} ÉTABLISSEMENTS LES PLUS CONSULTÉS sur ${d.nb} (nom — adresse — note Google — réussite B — formations — financements — avis des élèves).`,
+    ...top.map((f) => {
+      const champs = [
+        f.nom,
+        f.adresse || "adresse non renseignée",
+        formatNote(f),
+        f.tauxReussiteB !== null && f.presentationsB >= 20 ? `réussite B ${f.tauxReussiteB} % (${f.presentationsB} présentés)` : null,
+        f.formations.length ? f.formations.map(libelleCourt).join(", ") : null,
+        financements(f).join(", ") || null,
+        f.labelQualite ? "label qualité" : null,
+        f.ouvertSamedi ? "ouvert le samedi" : null,
+        f.recapAvis ? `avis : « ${extrait(f.recapAvis, 220)} »` : null,
+      ]
+      return `- ${champs.filter(Boolean).join(" — ")}`
+    }),
     "",
     "STRUCTURE ATTENDUE DU CORPS (H2, dans cet ordre ; des H3 dedans quand c'est utile) :",
     `1. Pourquoi comparer les auto-écoles à ${v.nom} avant de s'inscrire — avec les chiffres de la ville.`,
     d.nb >= SEUIL_QUARTIERS
-      ? `2. Les quartiers de ${v.nom} et leurs auto-écoles — un H3 par secteur, d'après les adresses ci-dessus ; nomme des établissements réels.`
-      : `2. Les auto-écoles de ${v.nom} une par une — un H3 par établissement recensé (${d.nb}), d'après les données ci-dessus : adresse, note, formations. N'invente pas de quartiers : la ville est trop petite pour un découpage par secteur.`,
+      ? `2. Les quartiers de ${v.nom} et leurs auto-écoles — un H3 par secteur, d'après les adresses ci-dessus. ${d.nb <= NOMMER_TOUTES_MAX ? `NOMME LES ${d.nb} ÉTABLISSEMENTS, chacun dans son secteur, avec ce qui le distingue (note, formations, financements, ce que disent ses élèves) : aucun ne doit manquer.` : "Nomme les établissements les plus représentatifs de chaque secteur."}`
+      : `2. Le paysage des auto-écoles à ${v.nom} — compare les ${d.nb} établissements entre eux, en les NOMMANT TOUS : qui a la meilleure note, qui propose la boîte automatique ou la moto, qui accepte le CPF ou le permis à 1 €, qui ouvre le samedi, ce que disent leurs élèves. N'invente pas de quartiers : la ville est trop petite pour un découpage par secteur.`,
     `3. Les formules de formation disponibles à ${v.nom} — permis B, conduite accompagnée (AAC), boîte automatique, formule accélérée, moto : d'après la répartition ci-dessus.`,
     `4. Combien coûte le permis de conduire à ${v.nom} — l'annuaire n'a PAS de tarifs locaux fiables : donne les fourchettes nationales en le disant explicitement, et renvoie au comparateur pour les tarifs affichés par chaque école.`,
     `5. Comment choisir la meilleure auto-école à ${v.nom} — agrément, taux de réussite officiel, avis récents, accueil, qualification des moniteurs.`,
@@ -181,11 +246,12 @@ function consigne(d: DossierVille): string {
     "",
     "RÈGLES PROPRES À CE GUIDE",
     "- Ton de comparateur indépendant : le magazine ne vend aucune formation, ne recommande pas un établissement au détriment des autres ; les noms cités illustrent, ils ne classent pas.",
-    "- Un tableau des établissements sera ajouté APRÈS ton corps par le magazine : n'en écris pas.",
+    `- Le magazine ajoute APRÈS ton corps un tableau des ${d.nb} établissements et une fiche détaillée pour chacun (adresse, note, taux, formations, financements, horaires) : n'écris ni tableau ni fiche par établissement, et ne recopie pas ces données ligne à ligne — compare, explique, oriente.`,
+    "- Les avis des élèves cités ci-dessus sont des RÉSUMÉS : reformule-les, ne les mets jamais entre guillemets comme s'il s'agissait de citations.",
     `- Le titre commence par « Auto-école ${v.nom} (${v.dept}) » ou « Auto-écoles à ${v.nom} (${v.dept}) » et mentionne le comparatif et le nombre d'établissements (${d.nb}). Le slug sera imposé par le magazine.`,
     "- Réponse directe : le nombre d'établissements recensés, la note moyenne et ce que le lecteur trouvera.",
   ]
-  return lignes.join("\n")
+  return lignes.filter((l) => l !== null).join("\n")
 }
 
 /**
@@ -306,37 +372,111 @@ async function rhabillerGuide(
   }
 }
 
-/** Le tableau des établissements : des données, pas de la prose — donc du code. */
-function tableau(d: DossierVille): string {
-  const v = d.ville
-  const lignes = [...d.fiches]
+const DEBUT_BLOC = "<!-- aem:etablissements:debut -->"
+const FIN_BLOC = "<!-- aem:etablissements:fin -->"
+
+function triEtablissements(d: DossierVille): FicheAutoEcole[] {
+  return [...d.fiches]
     .filter((f) => f.nom)
-    .sort((a, b) => b.nbAvis - a.nbAvis || (b.note ?? 0) - (a.note ?? 0))
-    .slice(0, TABLEAU_MAX)
-  const tr = lignes
+    .sort((a, b) => b.nbAvis - a.nbAvis || (b.note ?? 0) - (a.note ?? 0) || a.nom.localeCompare(b.nom, "fr"))
+}
+
+/** La fiche d'un établissement dans le guide : des données vérifiées, mises en phrases par le code. */
+function ficheEtablissement(f: FicheAutoEcole, ville: string): string {
+  const items: string[] = []
+  items.push(
+    f.note !== null
+      ? `<li><strong>Note Google :</strong> ${echapper(String(f.note).replace(".", ","))}/5${f.nbAvis ? ` sur ${f.nbAvis} avis` : ""}</li>`
+      : `<li><strong>Note Google :</strong> pas encore assez d'avis</li>`,
+  )
+  if (f.tauxReussiteB !== null && f.presentationsB >= 20) {
+    items.push(`<li><strong>Réussite au permis B (chiffre officiel) :</strong> ${nombreFr(f.tauxReussiteB)} % sur ${f.presentationsB} candidats présentés</li>`)
+  }
+  if (f.formations.length) items.push(`<li><strong>Formations :</strong> ${echapper(f.formations.map(libelleCourt).join(", "))}</li>`)
+  const fin = financements(f)
+  if (fin.length) items.push(`<li><strong>Financements acceptés :</strong> ${echapper(fin.join(", "))}</li>`)
+  const garanties = [
+    f.labelQualite ? "label qualité des écoles de conduite" : null,
+    f.garantieFinanciere ? "garantie financière (sommes versées d'avance remboursées en cas de fermeture)" : null,
+    /^E\d{8,}/i.test(f.agrement) ? `agrément préfectoral ${f.agrement}` : null,
+  ].filter(Boolean)
+  if (garanties.length) items.push(`<li><strong>Garanties :</strong> ${echapper(garanties.join(" ; "))}</li>`)
+  if (f.horaires) items.push(`<li><strong>Horaires :</strong> ${echapper(f.horaires)}</li>`)
+
+  return [
+    `<h3>${echapper(f.nom)}</h3>`,
+    `<p>${echapper(f.adresse || `Auto-école à ${ville}`)}</p>`,
+    `<ul>${items.join("")}</ul>`,
+    f.recapAvis ? `<p><em>Ce qu'en disent ses élèves :</em> ${echapper(extrait(f.recapAvis, 380))}</p>` : "",
+    `<p><a href="${echapper(f.url)}">Fiche complète ${echapper(de(f.nom))} : coordonnées, avis et demande de devis</a></p>`,
+  ].filter(Boolean).join("\n")
+}
+
+/**
+ * Le bloc des établissements : le tableau de TOUTES les écoles de la ville, puis
+ * une fiche par école. Des données, pas de la prose — donc du code, jamais le
+ * modèle, qui pourrait arrondir un chiffre.
+ *
+ * Jusqu'au 30/11/2026 le tableau s'arrêtait aux quinze plus consultées. Armel :
+ * « si une ville a 10, 15, 20 ou 30 auto-écoles, il faut toutes les traiter ».
+ * Le bloc est encadré de deux commentaires : `?enrichir=` le remplace dans les
+ * guides déjà en ligne sans toucher au texte autour.
+ */
+function blocEtablissements(d: DossierVille): string {
+  const v = d.ville
+  const ecoles = triEtablissements(d)
+  const tr = ecoles
     .map((f) => {
-      const taux = f.tauxReussiteB !== null && f.presentationsB >= 20 ? `${f.tauxReussiteB} %` : "—"
-      const formations = f.formations.slice(0, 3).join(", ") || "—"
+      const taux = f.tauxReussiteB !== null && f.presentationsB >= 20 ? `${nombreFr(f.tauxReussiteB)} %` : "—"
+      const formations = f.formations.slice(0, 3).map(libelleCourt).join(", ") || "—"
       return `<tr><td><a href="${echapper(f.url)}">${echapper(f.nom)}</a>${f.labelQualite ? " <em>(label qualité)</em>" : ""}</td><td>${echapper(f.adresse || "—")}</td><td>${echapper(formatNote(f))}</td><td>${taux}</td><td>${echapper(formations)}</td></tr>`
     })
     .join("\n")
   return [
-    `<h2>Les auto-écoles de ${echapper(v.nom)} recensées par Auto-École Magazine</h2>`,
-    `<p>Les ${d.nb} établissements de ${echapper(v.nom)} figurent dans l'annuaire du magazine. Voici les ${lignes.length} les plus consultés, avec leur note Google et, quand l'établissement a présenté au moins vingt candidats, son taux de réussite officiel au permis B.</p>`,
+    DEBUT_BLOC,
+    `<div class="aem-etablissements">`,
+    `<h2>Les ${d.nb} auto-écoles ${echapper(de(v.nom))} recensées par Auto-École Magazine</h2>`,
+    `<p>Toutes les auto-écoles ${echapper(de(v.nom))} présentes dans l'annuaire du magazine, des plus consultées aux moins connues, avec leur note Google et, quand l'établissement a présenté au moins vingt candidats, son taux de réussite officiel au permis B.</p>`,
     `<table class="aem-tableau-villes"><thead><tr><th>Établissement</th><th>Adresse</th><th>Note Google</th><th>Réussite permis B</th><th>Formations</th></tr></thead><tbody>`,
     tr,
     `</tbody></table>`,
-    `<p><a href="${echapper(d.urlAnnuaire)}">Voir et filtrer les ${d.nb} auto-écoles de ${echapper(v.nom)} sur le comparateur</a> — par formation, par quartier, par note.</p>`,
+    `<h2>Les auto-écoles ${echapper(de(v.nom))}, fiche par fiche</h2>`,
+    `<p>Pour chacune des ${d.nb} écoles : ce qu'elle enseigne, comment la financer, ses garanties, ses horaires et ce qu'en disent ses élèves.</p>`,
+    ...ecoles.map((f) => ficheEtablissement(f, v.nom)),
+    `<p><a href="${echapper(d.urlAnnuaire)}">Comparer les ${d.nb} auto-écoles ${echapper(de(v.nom))} sur le comparateur</a> — par formation, par quartier, par note.</p>`,
+    `</div>`,
+    FIN_BLOC,
   ].join("\n")
 }
 
-/** Même assemblage que `redaction-seo`, avec le tableau entre le corps et « À retenir ». */
-function assembler(a: ArticleRedige, tableauHtml: string, jsonld: unknown[]): string {
+/**
+ * Remplace le bloc des établissements d'un guide déjà en ligne. Trois formes :
+ * le bloc encadré (depuis le 30/11/2026), l'ancien tableau de quinze lignes
+ * (septembre-novembre), ou rien — les guides de mai, écrits autrement, où le
+ * bloc s'insère avant « À retenir » ou la FAQ, à défaut à la fin.
+ */
+function remplacerBloc(raw: string, bloc: string): { contenu: string; forme: string } {
+  const i = raw.indexOf(DEBUT_BLOC)
+  const j = raw.indexOf(FIN_BLOC)
+  if (i !== -1 && j > i) {
+    return { contenu: raw.slice(0, i) + bloc + raw.slice(j + FIN_BLOC.length), forme: "bloc" }
+  }
+  const ancien = /<h2>Les auto-écoles [^<]*recensées par Auto-École Magazine<\/h2>[\s\S]*?<\/table>\s*<p><a [^>]*>Voir et filtrer[\s\S]*?<\/p>/
+  if (ancien.test(raw)) return { contenu: raw.replace(ancien, () => bloc), forme: "ancien_tableau" }
+  const ancre = raw.search(/<h2>\s*(À retenir|Questions fréquentes)/)
+  if (ancre !== -1) return { contenu: `${raw.slice(0, ancre)}${bloc}\n\n${raw.slice(ancre)}`, forme: "insere" }
+  const script = raw.search(/<script type="application\/ld\+json">/)
+  if (script !== -1) return { contenu: `${raw.slice(0, script)}${bloc}\n\n${raw.slice(script)}`, forme: "insere" }
+  return { contenu: `${raw}\n\n${bloc}`, forme: "ajoute" }
+}
+
+/** Même assemblage que `redaction-seo`, avec le bloc des établissements entre le corps et « À retenir ». */
+function assembler(a: ArticleRedige, blocHtml: string, jsonld: unknown[]): string {
   const morceaux: string[] = [
     `<p class="reponse-directe"><strong>${echapper(a.reponse_directe)}</strong></p>`,
     `<p>${echapper(a.chapo)}</p>`,
     a.corps_html,
-    tableauHtml,
+    blocHtml,
   ]
   if (a.points_cles?.length) {
     morceaux.push("<h2>À retenir</h2>", `<ul>${a.points_cles.map((p) => `<li>${echapper(p)}</li>`).join("")}</ul>`)
@@ -403,6 +543,100 @@ function brouillonsEnAttente(posts: WPPost[], categorieId: number | null): WPPos
       vus.push(mots)
       return true
     })
+}
+
+/** Un guide déjà doté du bloc complet : le texte du titre survit aux filtres de WordPress, une classe peut-être pas. */
+function dejaEnrichi(p: WPPost): boolean {
+  const html = p.content?.rendered ?? ""
+  return html.includes("aem-etablissements") || html.includes("fiche par fiche")
+}
+
+/**
+ * La ville d'un guide, d'après son slug : la ville de l'annuaire dont le nom
+ * forme la plus longue suite de mots du slug (« saint-etienne » avant
+ * « etienne »). Deux homonymes se départagent par le département que porte le
+ * titre — « Auto-école Saint-Denis (93) » —, à défaut par la plus fournie.
+ */
+function villePourGuide(p: WPPost, villes: VilleAnnuaire[]): VilleAnnuaire | null {
+  const mots = racineGuide(p.slug).split("-").filter(Boolean)
+  const dept = texteNu(p.title.rendered).match(/\((\d{2,3}|2A|2B)\)/i)?.[1]?.toUpperCase()
+  let meilleure: VilleAnnuaire | null = null
+  let longueur = 0
+  for (const v of villes) {
+    const seq = slugifier(v.nom).split("-").filter(Boolean)
+    if (!contientSequence(mots, seq)) continue
+    const bonDept = !dept || v.dept === dept
+    const score = seq.length * 2 + (bonDept ? 1 : 0)
+    if (score > longueur || (score === longueur && meilleure && v.nb > meilleure.nb)) {
+      meilleure = v
+      longueur = score
+    }
+  }
+  return meilleure
+}
+
+/**
+ * Remet le bloc complet des établissements dans les guides DÉJÀ publiés.
+ *
+ * Les guides parus avant le 30/11/2026 ne montrent que les quinze écoles les
+ * plus consultées, sans fiche par école. Ce passage reconstruit le bloc à
+ * partir de l'annuaire du jour et le substitue à l'ancien tableau — sans
+ * toucher une ligne du texte rédigé, sans appeler aucun modèle. Les plus
+ * grandes villes d'abord : ce sont celles où il manquait le plus d'écoles.
+ */
+async function enrichirGuides(posts: WPPost[], categorieId: number | null, nombre: number, dryRun: boolean) {
+  const villes = await listerVilles(3)
+  const guides = posts
+    .filter((p) => p.status === "publish" && estGuide(p, categorieId))
+    .map((p) => ({ p, v: villePourGuide(p, villes) }))
+  const sansVille = guides.filter((x) => !x.v && !dejaEnrichi(x.p)).map((x) => x.p.slug)
+
+  // UN bloc complet par ville. Paris a plusieurs guides (mai, puis septembre) :
+  // y recopier 321 fiches chacun ferait du contenu dupliqué, que Google
+  // pénalise. On garde le guide au slug `auto-ecoles-{ville}` s'il existe, à
+  // défaut le plus récent ; une ville dont un guide est déjà enrichi est faite.
+  const parVille = new Map<string, { p: WPPost; v: VilleAnnuaire }[]>()
+  for (const x of guides) {
+    if (!x.v) continue
+    const l = parVille.get(x.v.cle) ?? []
+    l.push(x as { p: WPPost; v: VilleAnnuaire })
+    parVille.set(x.v.cle, l)
+  }
+  const aFaire: { p: WPPost; v: VilleAnnuaire }[] = []
+  for (const l of parVille.values()) {
+    if (l.some((x) => dejaEnrichi(x.p))) continue
+    const attendu = `auto-ecoles-${l[0].v.slug}`
+    l.sort((a, b) => Number(racineGuide(b.p.slug) === attendu) - Number(racineGuide(a.p.slug) === attendu) || b.p.date.localeCompare(a.p.date))
+    aFaire.push(l[0])
+  }
+  const lot = aFaire.sort((a, b) => b.v.nb - a.v.nb).slice(0, nombre)
+
+  const faits: { wp_id: number; slug: string; ville: string; etablissements: number; forme: string }[] = []
+  const erreurs: { wp_id: number; slug: string; error: string }[] = []
+  for (const { p, v } of lot) {
+    try {
+      const dossier = await dossierVille(v)
+      if (dossier.nb < 3) {
+        erreurs.push({ wp_id: p.id, slug: p.slug, error: `${v.nom} : ${dossier.nb} fiche(s), trop peu pour un bloc` })
+        continue
+      }
+      const actuel = await getPostRaw(p.id)
+      const { contenu, forme } = remplacerBloc(actuel.raw, blocEtablissements(dossier))
+      if (!dryRun) await updatePost(p.id, { content: contenu })
+      faits.push({ wp_id: p.id, slug: p.slug, ville: `${v.nom} (${v.dept})`, etablissements: dossier.nb, forme })
+    } catch (e) {
+      erreurs.push({ wp_id: p.id, slug: p.slug, error: e instanceof Error ? e.message.slice(0, 200) : String(e) })
+    }
+  }
+  return {
+    status: erreurs.length && !faits.length ? "error" : "ok",
+    dry_run: dryRun,
+    enrichis: faits.length,
+    restants: aFaire.length - faits.length,
+    detail: faits,
+    sans_ville: sansVille,
+    erreurs,
+  }
 }
 
 async function publierBrouillons(brouillons: WPPost[], nombre: number, categorieId: number | null, dryRun: boolean) {
@@ -472,6 +706,9 @@ export async function GET(req: Request) {
   // `?publier_brouillons=25` : publie les guides restés en brouillon (les plus
   // anciens d'abord), sans rien rédiger ni appeler aucun modèle.
   const rattrapage = params.get("publier_brouillons")
+  // `?enrichir=50` : remet le bloc complet des établissements (toutes les
+  // écoles, une fiche chacune) dans les guides déjà publiés. Sans modèle.
+  const enrichir = params.get("enrichir")
 
   try {
     // La liste WordPress est ce qui dit quelles villes ont DÉJÀ leur guide.
@@ -497,6 +734,11 @@ export async function GET(req: Request) {
     const empreintes = villesCouvertes(posts, categorieId)
     const file = villes.filter((v) => (outreMer || !v.outreMer) && !estCouverte(v, empreintes))
     const brouillons = brouillonsEnAttente(posts, categorieId)
+
+    if (enrichir !== null) {
+      const n = Number.parseInt(enrichir, 10)
+      return Response.json(await enrichirGuides(posts, categorieId, Number.isFinite(n) && n > 0 ? n : RATTRAPAGE_DEFAUT, dryRun))
+    }
 
     if (rattrapage !== null) {
       const n = Number.parseInt(rattrapage, 10)
@@ -574,7 +816,7 @@ export async function GET(req: Request) {
       mot_cle: `auto école ${ville.nom.toLowerCase()}`,
       note: brief,
       titres_existants: titres.slice(0, 60),
-      longueur: LONGUEUR,
+      longueur: longueurPour(dossier.nb),
       scenes,
     })
     if (rendu.error || !rendu.article || !rendu.publication) {
@@ -601,7 +843,7 @@ export async function GET(req: Request) {
 
     const slugsPris = new Set(posts.map((p) => p.slug))
     const slug = slugLibre(`auto-ecoles-${ville.slug}`, slugsPris)
-    const contenu = assembler(article, tableau(dossier), rendu.jsonld ?? [])
+    const contenu = assembler(article, blocEtablissements(dossier), rendu.jsonld ?? [])
 
     if (dryRun) {
       return Response.json({
@@ -613,7 +855,7 @@ export async function GET(req: Request) {
         scene: article.scene_visuel || null,
         maillage: rapportMaillage,
         longueur_html: contenu.length, nb_faq: article.faq?.length ?? 0,
-        tableau_lignes: Math.min(dossier.nb, TABLEAU_MAX),
+        etablissements: dossier.nb,
         // Le HTML entier : un essai sert à juger l'article, pas seulement à
         // savoir qu'il existe.
         contenu,

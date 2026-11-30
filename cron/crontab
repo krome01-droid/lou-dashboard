@@ -91,6 +91,18 @@
 # passage ne trouve plus rien et sert de filet. `&dry_run=1` montre le lot.
 0 21 * * * /usr/local/bin/call-cron.sh "guide-ville?publier_brouillons=60"
 
+# Enrichissement des guides déjà publiés — TOUS LES JOURS à 20h30, 50 par jour.
+#
+# Branché le 30/11/2026. Armel : « si une ville a 10, 15, 20 ou 30 auto-écoles,
+# il faut toutes les traiter ». Les guides parus avant ne listaient que les
+# quinze écoles les plus consultées. Ce passage remplace leur tableau par le bloc
+# complet — TOUTES les écoles, puis une fiche par école (note, taux officiel,
+# formations, financements, garanties, horaires, avis des élèves) — sans toucher
+# au texte rédigé, sans modèle. Un seul guide enrichi par ville (pas de contenu
+# dupliqué). Les plus grandes villes d'abord ; ~5 jours pour tout le stock, puis
+# filet pour les brouillons publiés à 21h. `&dry_run=1` montre le lot.
+30 20 * * * /usr/local/bin/call-cron.sh "guide-ville?enrichir=50"
+
 # Guides de ville — DOUZE par nuit, toutes les 40 minutes de 21h20 à 4h40.
 #
 # Branché le 21/09/2026 à trois par nuit. Armel : « ce type d'article fonctionne
@@ -99,7 +111,8 @@
 # l'annuaire qui n'a pas encore son guide, outre-mer compris depuis le 30/11.
 # Compté ce jour-là : 742 villes de 5 fiches ou plus, 111 guides en ligne, une
 # centaine en brouillon, donc ~510 à rédiger. À douze par nuit, la France
-# entière est couverte en six semaines environ, au lieu de six mois.
+# entière est couverte en six semaines environ, au lieu de six mois. Chaque
+# guide liste TOUTES les écoles de la ville, avec une fiche détaillée pour chacune.
 #
 # Fini à 4h50 : avant `maillage-interne` (5h), donc les guides de la nuit sont
 # dans les cibles quand les anciens articles se font mailler. `?ville=` et

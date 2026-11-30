@@ -15,6 +15,11 @@ import { query } from "@/lib/db/connection"
 // Une ville est donc un GROUPE de graphies, réuni par une clé normalisée (sans
 // accent, sans tiret, en minuscules) ; le nom affiché est la graphie la plus
 // soignée du groupe (celle qui porte des accents ou des tirets).
+//
+// Le regroupement se fait APRÈS la requête, sur toutes les graphies : jusqu'au
+// 30/11/2026, une graphie de moins de trois fiches était jetée dès le SQL, et
+// une ville de cinq écoles écrites « Saint-Lô » (3) et « Saint Lo » (2) n'en
+// comptait que trois — hors de la file.
 
 /**
  * Sous ce nombre de fiches, un guide n'a pas assez de matière pour comparer.
@@ -58,6 +63,18 @@ export interface FicheAutoEcole {
   labelQualite: boolean
   permisUnEuro: boolean
   recapAvis: string
+  /** Financement CPF possible : organisme de formation enregistré ou certifié Qualiopi. */
+  cpf: boolean
+  qualiopi: boolean
+  /** Garantie financière : les sommes versées d'avance sont remboursées si l'école ferme. */
+  garantieFinanciere: boolean
+  /** Aide de 500 € aux apprentis majeurs. */
+  aideApprentis: boolean
+  /** Horaires lisibles : « lun. 17h-19h · mar. 8h-19h · … · dim. fermé ». Vide si inconnus. */
+  horaires: string
+  ouvertSamedi: boolean
+  /** Présentation de la fiche, pour le rédacteur seulement : elle est déjà en ligne sur la fiche. */
+  presentation: string
 }
 
 export interface DossierVille {
@@ -74,6 +91,8 @@ export interface DossierVille {
   nbAvecTaux: number
   nbLabelQualite: number
   nbPermisUnEuro: number
+  nbCpf: number
+  nbOuvertsSamedi: number
   /** Formation → nombre d'établissements qui la proposent. */
   formations: { libelle: string; nb: number }[]
   /** Les mieux notées, avec au moins 10 avis. */
@@ -161,7 +180,7 @@ export async function listerVilles(min = MIN_AUTO_ECOLES): Promise<VilleAnnuaire
     LEFT JOIN wp_postmeta s ON s.post_id = p.ID AND s.meta_key = 'ville_slug'
     WHERE p.post_type = 'auto-ecole' AND p.post_status = 'publish' AND v.meta_value <> ''
     GROUP BY v.meta_value, d.meta_value
-    HAVING COUNT(*) >= 3
+    HAVING COUNT(*) >= 1
   `)
 
   const groupes = new Map<string, VilleAnnuaire & { poids: Map<string, number> }>()
@@ -226,7 +245,9 @@ export async function dossierVille(ville: VilleAnnuaire): Promise<DossierVille> 
       ${meta("formations")} formations, ${meta("raf_numero")} agrement,
       ${meta("taux_reussite_b_xpra")} taux_b, ${meta("nombre_presentations_b")} presentations_b,
       ${meta("label_qualite")} label_qualite, ${meta("partenaire_permis1euro")} permis_1euro,
-      ${meta("recap_avis")} recap_avis, ${meta("ville_slug")} ville_slug
+      ${meta("recap_avis")} recap_avis, ${meta("ville_slug")} ville_slug,
+      ${meta("points_forts")} points_forts, ${meta("horaires")} horaires,
+      ${meta("presentation")} presentation
     FROM wp_posts p
     JOIN wp_postmeta m ON m.post_id = p.ID
     WHERE p.post_type = 'auto-ecole' AND p.post_status = 'publish'
@@ -265,6 +286,9 @@ export async function dossierVille(ville: VilleAnnuaire): Promise<DossierVille> 
       labelQualite: String(l.label_qualite ?? "") === "1",
       permisUnEuro: /^oui$/i.test(String(l.permis_1euro ?? "")),
       recapAvis: String(l.recap_avis ?? "").trim(),
+      ...lirePointsForts(String(l.points_forts ?? "")),
+      ...lireHoraires(String(l.horaires ?? "")),
+      presentation: String(l.presentation ?? "").replace(/\s+/g, " ").trim(),
     }
   })
 
@@ -298,6 +322,8 @@ export async function dossierVille(ville: VilleAnnuaire): Promise<DossierVille> 
     nbAvecTaux: avecTaux.length,
     nbLabelQualite: fiches.filter((f) => f.labelQualite).length,
     nbPermisUnEuro: fiches.filter((f) => f.permisUnEuro).length,
+    nbCpf: fiches.filter((f) => f.cpf).length,
+    nbOuvertsSamedi: fiches.filter((f) => f.ouvertSamedi).length,
     formations: [...compte.entries()].map(([libelle, nb]) => ({ libelle, nb })).sort((a, b) => b.nb - a.nb),
     meilleuresNotes: [...fiches].filter((f) => f.note !== null && f.nbAvis >= 10).sort((a, b) => (b.note ?? 0) - (a.note ?? 0) || b.nbAvis - a.nbAvis).slice(0, 10),
     meilleursTaux: [...avecTaux].sort((a, b) => (b.tauxReussiteB ?? 0) - (a.tauxReussiteB ?? 0) || b.presentationsB - a.presentationsB).slice(0, 5),
@@ -341,6 +367,54 @@ function dedoublonner(fiches: FicheAutoEcole[]): FicheAutoEcole[] {
     }
   }
   return gardees
+}
+
+/**
+ * Les « points forts » d'une fiche sont des phrases types de l'import, séparées
+ * par `||` : on n'en garde que ce qu'elles AFFIRMENT, en drapeaux. Mesuré le
+ * 30/11/2026 sur 400 fiches : garantie financière (72), permis à 1 € (70),
+ * label qualité (68), organisme de formation (38), aide apprentis (16), CPF
+ * (14), Qualiopi (14).
+ */
+function lirePointsForts(brut: string) {
+  const n = normaliser(brut)
+  const qualiopi = n.includes("qualiopi")
+  return {
+    qualiopi,
+    cpf: qualiopi || n.includes("organismedeformation") || n.includes("cpf") || n.includes("comptepersonneldeformation"),
+    garantieFinanciere: n.includes("garantiefinanciere"),
+    aideApprentis: n.includes("apprenti"),
+  }
+}
+
+const JOURS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
+
+/** « 08:00 to 19:00 » → « 8h-19h » ; « 08:30 to 12:00, 14:00 to 19:00 » → « 8h30-12h, 14h-19h ». */
+function heures(h: string): string {
+  if (/ferm/i.test(h)) return "fermé"
+  return h
+    .replace(/(\d{1,2}):(\d{2})/g, (_m, hh: string, mm: string) => `${Number(hh)}h${mm === "00" ? "" : mm}`)
+    .replace(/\s*to\s*/g, "-")
+    .replace(/\s+/g, " ")
+    .trim()
+}
+
+/** Les horaires Google de la fiche (JSON `[{day, hours}]`), remis dans l'ordre de la semaine. */
+function lireHoraires(brut: string): { horaires: string; ouvertSamedi: boolean } {
+  let liste: { day?: string; hours?: string }[] = []
+  try {
+    const v = JSON.parse(brut)
+    if (Array.isArray(v)) liste = v
+  } catch {
+    return { horaires: "", ouvertSamedi: false }
+  }
+  const parJour = new Map(liste.filter((j) => j.day && j.hours).map((j) => [normaliser(String(j.day)), heures(String(j.hours))]))
+  if (parJour.size === 0) return { horaires: "", ouvertSamedi: false }
+  const horaires = JOURS.filter((j) => parJour.has(j))
+    .map((j) => `${j.slice(0, 3)}. ${parJour.get(j)}`)
+    .join(" · ")
+  const samedi = parJour.get("samedi")
+  return { horaires, ouvertSamedi: !!samedi && samedi !== "fermé" }
 }
 
 /** Ramène les deux vocabulaires d'import à un libellé commun. */

@@ -455,8 +455,10 @@ export async function GET(req: Request) {
   const dryRun = params.get("dry_run") === "1"
   // `?ville=le-mans` (slug ou nom) : une ville précise, couverte ou non.
   const villeImposee = params.get("ville")?.trim() || undefined
-  // `?outremer=1` : les villes d'outre-mer entrent dans la file.
-  const outreMer = params.get("outremer") === "1"
+  // Les villes d'outre-mer sont dans la file depuis le 30/11/2026 : la
+  // stratégie est d'être présent sur toutes les villes de France, et Saint-Denis
+  // de La Réunion ou Fort-de-France en font partie. `?outremer=0` les écarte.
+  const outreMer = params.get("outremer") !== "0"
   // `?liste=1` : la file telle qu'elle est, sans rien rédiger. `?brief=1` : le
   // dossier de la prochaine ville, sans rien rédiger — pour lire ce que le
   // rédacteur lira.

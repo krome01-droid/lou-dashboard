@@ -1,106 +1,118 @@
 # LOU Cron jobs — heures locales Paris (Europe/Paris)
 # Format : minute hour day-of-month month day-of-week command
+#
+# ── Cadence du 30/11/2026 ────────────────────────────────────────────────────
+# Armel : « augmente la cadence de publication, je veux devenir le média numéro
+# 1 du permis de conduire ». Avant : ~5 articles par jour (3 guides de ville,
+# 1 actualité, 1 article de fond le mardi). Désormais ~16 par jour :
+#
+#   - 12 guides de ville, la nuit, de 21h20 à 4h40 ;
+#   -  2 articles de fond (Search Console), à 6h20 et 14h ;
+#   -  2 actualités (veille), à 8h30 et 17h ;
+#
+# et autour, ce qui fait d'un volume un média : maillage interne de 20 articles
+# par jour, deux relais sociaux par jour, classement quotidien.
+#
+# Règle d'espacement inchangée : jamais deux rédactions longues en même temps
+# sur le conteneur. Une rédaction prend 6 à 9 minutes ; le wrapper coupe à 600 s,
+# d'où UNE rédaction par appel et 40 minutes entre deux appels.
+#
+# Tous les articles partent publiés, même quand le hub les juge « à relire » :
+# la validation est automatique depuis le 30/11/2026 (`lib/seo/validation`) et le
+# verdict est seulement rapporté. `LOU_VALIDATION_AUTO=0` rétablit le brouillon.
+
+# ── Matin ────────────────────────────────────────────────────────────────────
+
+# Maillage interne des articles existants — 5h et 13h, DIX articles par passage.
+#
+# Branché le 12/09/2026 à trois par jour. Avec seize nouveaux articles par jour,
+# trois ne suffisaient plus : les anciens ne pointeraient jamais vers les
+# nouveaux. Le hub pose des liens dans le texte existant sans changer un mot
+# d'autre ; dix articles, c'est trois à quatre minutes de modèle (plafond de la
+# route : 10). 5h : la nuit de guides est déjà dans les cibles possibles.
+0 5 * * * /usr/local/bin/call-cron.sh "maillage-interne?max=10"
+0 13 * * * /usr/local/bin/call-cron.sh "maillage-interne?max=10"
+
+# Classement des articles — TOUS LES JOURS à 5h50.
+#
+# Branché le 27/09/2026 : un article sans rubrique n'est atteignable par aucun
+# chemin de navigation du site. Filet derrière la nuit de guides et le maillage.
+# Aucun appel de modèle : quelques secondes.
+50 5 * * * /usr/local/bin/call-cron.sh classer-articles
+
+# Rapport SEO — Dimanche à 6h
+0 6 * * 0 /usr/local/bin/call-cron.sh seo-report
+
+# Article de FOND — TOUS LES JOURS à 6h20 et 14h (le mardi seul jusqu'au 30/11).
+# Le mot-clé vient de la Search Console : une requête sur laquelle le site
+# apparaît déjà, mais hors des premiers résultats. Les mots-clés déjà couverts
+# par un article sont écartés (`lib/seo/couverture`) ; sans mot-clé disponible,
+# la route laisse le hub choisir l'angle. 6h20 et non 6h : le rapport SEO du
+# dimanche tourne à 6h.
+20 6 * * * /usr/local/bin/call-cron.sh redaction-seo
+0 14 * * * /usr/local/bin/call-cron.sh redaction-seo
 
 # Brief quotidien — tous les jours à 7h
 0 7 * * * /usr/local/bin/call-cron.sh daily-brief
 
 # Veille (actualité du permis, de la sécurité routière et de la mobilité) — TOUS
-# LES JOURS à 7h. Elle ne tournait que du lundi au vendredi ; la rédaction étant
-# devenue quotidienne, le week-end doit avoir de la matière fraîche lui aussi.
+# LES JOURS à 7h : la matière des deux actualités du jour.
 0 7 * * * /usr/local/bin/call-cron.sh veille
-
-# Posts sociaux — Mercredi et Vendredi à 9h.
-#
-# Cadence alignée le 30/08/2026 sur la stratégie : un article -> un post.
-# `redaction-seo` écrit mardi et jeudi ; le relais suit le lendemain. Il tournait
-# lundi/mercredi/vendredi, soit TROIS passages pour DEUX articles : le passage du
-# lundi n'avait jamais rien de neuf et retombait sur le recyclage.
-0 9 * * 3,5 /usr/local/bin/call-cron.sh social-auto
 
 # Newsletter — Lundi à 8h
 0 8 * * 1 /usr/local/bin/call-cron.sh newsletter
 
-# Rapport SEO — Dimanche à 6h
-0 6 * * 0 /usr/local/bin/call-cron.sh seo-report
-
-# Rédaction d'un article SEO/GEO — Mardi et Jeudi à 6h.
-#
-# Placée AVANT `social-auto` (9h, Mer/Ven) : l'article écrit le mardi est
-# relayé le mercredi. L'inverse ferait tourner le relais sur un stock qui
-# s'épuise, ce qui est exactement ce qui a rendu ANGÈLE muette pendant deux mois.
-#
-# L'article part publié. Depuis le 30/11/2026, même quand le hub le juge « à
-# relire » : la validation est automatique (`lib/seo/validation`), le verdict
-# est seulement rapporté. `LOU_VALIDATION_AUTO=0` rétablit le brouillon.
-
-# Mardi : le FOND. Le mot-clé vient de la Search Console — une requête sur
-# laquelle le site apparaît déjà, mais hors des premiers résultats.
-0 6 * * 2 /usr/local/bin/call-cron.sh redaction-seo
-
-# TOUS LES JOURS à 8h : l'ACTUALITÉ. Une heure après la veille du matin, donc sur
-# la matière du jour même. Trois garde-fous :
+# ACTUALITÉ — TOUS LES JOURS à 8h30 et 17h. Garde-fous :
 #  - sans idée disponible, la route retombe d'elle-même sur la Search Console,
 #    donc un passage produit toujours un article ;
 #  - le hub n'ayant aucun accès au web, la consigne lui interdit d'affirmer le
-#    moindre détail absent du signal. Sur une actualité réglementaire, presque
-#    tout est un montant ou une date : ces articles partiront donc souvent en
-#    brouillon avec alerte Telegram. C'est voulu, pas une panne.
-#  - seules les idées de moins de 7 jours sont retenues : une actualité plus
-#    ancienne ne se publie pas comme neuve.
-#  - 8h30 et non 8h : la newsletter du lundi part à 8h, et deux rédactions
-#    longues en parallèle sur le même conteneur ne s'imposent pas.
+#    moindre détail absent du signal ;
+#  - seules les idées de moins de 7 jours sont retenues, et une idée traitée est
+#    marquée : le passage de 17h prend la suivante, pas la même ;
+#  - 8h30 et non 8h : la newsletter du lundi part à 8h.
 30 8 * * * /usr/local/bin/call-cron.sh "redaction-seo?source=veille"
+0 17 * * * /usr/local/bin/call-cron.sh "redaction-seo?source=veille"
 
-# Maillage interne des articles existants — TOUS LES JOURS à 5h.
-#
-# Branché le 12/09/2026. Les articles du site ne se liaient pas entre eux :
-# `redaction-seo` jetait les suggestions de liens du hub, et l'existant n'en
-# avait pas davantage. Chaque passage reprend TROIS articles publiés, ceux qui
-# ont le moins de liens internes, et fait poser des liens contextuels par le
-# hub — qui ne change pas un mot d'autre.
-#
-# 5h : une heure avant `redaction-seo` (6h), donc jamais en même temps qu'une
-# rédaction sur le même conteneur ; et les nouveaux articles de la veille sont
-# déjà dans la liste des cibles possibles.
-0 5 * * * /usr/local/bin/call-cron.sh maillage-interne
+# Posts sociaux — TOUS LES JOURS à 9h et 18h (mercredi et vendredi jusqu'au
+# 30/11). Un article → un post : avec seize articles par jour, le stock à relayer
+# ne s'épuise plus, et la rotation alterne guides de ville et articles.
+0 9 * * * /usr/local/bin/call-cron.sh social-auto
+0 18 * * * /usr/local/bin/call-cron.sh social-auto
 
-# Guides de ville — TROIS par nuit, à 3h20, 4h00 et 4h40.
-#
-# Branché le 21/09/2026. Armel : « ce type d'article fonctionne bien
-# (auto-ecoles-le-mans), fais des articles comme ça sur toutes les villes
-# importantes en France ». Chaque appel traite UNE ville — la plus fournie de
-# l'annuaire qui n'a pas encore son guide (221 villes de métropole à 12 fiches
-# ou plus, dont ~18 déjà couvertes). Un guide prend 6 à 9 minutes : rédaction
-# par le hub, maillage, couverture — d'où trois appels espacés plutôt qu'un
-# appel de trois, que le `--max-time 600` du wrapper couperait.
-#
-# Avant `maillage-interne` (5h) : le guide de la nuit est déjà dans la liste des
-# cibles quand les anciens articles se font mailler. `?ville=` et `?dry_run=1`
-# servent aux essais ; `?liste=1` montre la file sans rien rédiger.
-20 3 * * * /usr/local/bin/call-cron.sh guide-ville
-0 4 * * * /usr/local/bin/call-cron.sh guide-ville
-40 4 * * * /usr/local/bin/call-cron.sh guide-ville
+# ── Nuit ─────────────────────────────────────────────────────────────────────
 
-# Rattrapage des guides restés en brouillon — TOUS LES JOURS à 3h05, 40 par jour.
+# Rattrapage des guides restés en brouillon — TOUS LES JOURS à 21h, 60 par jour.
 #
 # Branché le 30/11/2026. Avant la validation automatique, un guide que le hub
 # jugeait « à relire » restait en brouillon — Amiens, Nancy, Le Havre, Nîmes,
 # Aix… plus d'une centaine, invisibles pour Google, et comptés comme villes
 # couvertes : la file s'est vidée début novembre et plus rien n'est sorti.
-# Aucun appel de modèle, quelques secondes. Le stock écoulé, le passage ne
-# trouve plus rien et sert de filet. `&dry_run=1` montre le lot sans publier.
-5 3 * * * /usr/local/bin/call-cron.sh "guide-ville?publier_brouillons=40"
+# Aucun appel de modèle, une minute au plus. Le stock écoulé (deux jours), le
+# passage ne trouve plus rien et sert de filet. `&dry_run=1` montre le lot.
+0 21 * * * /usr/local/bin/call-cron.sh "guide-ville?publier_brouillons=60"
 
-# Classement des articles — TOUS LES JOURS à 5h50.
+# Guides de ville — DOUZE par nuit, toutes les 40 minutes de 21h20 à 4h40.
 #
-# Branché le 27/09/2026. Armel, capture de la page d'accueil à l'appui : « il
-# faut que tous les articles soient classés ». Quatre des cinq derniers articles
-# portaient la vignette « Non classé ». La cause était dans `findOrCreateCategory`
-# (catégorie cherchée par un slug déduit de son nom) : corrigée. Ce passage
-# rattrape ce qu'elle a laissé, et sert ensuite de filet — un article sans
-# rubrique n'est atteignable par aucun chemin de navigation du site.
+# Branché le 21/09/2026 à trois par nuit. Armel : « ce type d'article fonctionne
+# bien (auto-ecoles-le-mans), fais des articles comme ça sur toutes les villes
+# importantes en France ». Chaque appel traite UNE ville — la plus fournie de
+# l'annuaire qui n'a pas encore son guide, outre-mer compris depuis le 30/11.
+# Compté ce jour-là : 742 villes de 5 fiches ou plus, 111 guides en ligne, une
+# centaine en brouillon, donc ~510 à rédiger. À douze par nuit, la France
+# entière est couverte en six semaines environ, au lieu de six mois.
 #
-# 5h50 : après la rédaction de la nuit (3h20-4h40), après le maillage (5h), et
-# avant la rédaction d'actualité de 8h30. Aucun appel de modèle : le passage
-# dure quelques secondes et ne coûte rien, même quand il n'a rien à faire.
-50 5 * * * /usr/local/bin/call-cron.sh classer-articles
+# Fini à 4h50 : avant `maillage-interne` (5h), donc les guides de la nuit sont
+# dans les cibles quand les anciens articles se font mailler. `?ville=` et
+# `?dry_run=1` servent aux essais ; `?liste=1` montre la file sans rien rédiger.
+20 21 * * * /usr/local/bin/call-cron.sh guide-ville
+0 22 * * * /usr/local/bin/call-cron.sh guide-ville
+40 22 * * * /usr/local/bin/call-cron.sh guide-ville
+20 23 * * * /usr/local/bin/call-cron.sh guide-ville
+0 0 * * * /usr/local/bin/call-cron.sh guide-ville
+40 0 * * * /usr/local/bin/call-cron.sh guide-ville
+20 1 * * * /usr/local/bin/call-cron.sh guide-ville
+0 2 * * * /usr/local/bin/call-cron.sh guide-ville
+40 2 * * * /usr/local/bin/call-cron.sh guide-ville
+20 3 * * * /usr/local/bin/call-cron.sh guide-ville
+0 4 * * * /usr/local/bin/call-cron.sh guide-ville
+40 4 * * * /usr/local/bin/call-cron.sh guide-ville
